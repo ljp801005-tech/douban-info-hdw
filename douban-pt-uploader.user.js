@@ -2,7 +2,7 @@
 // @name         PT 站详情页 · 豆瓣简介生成
 // @name:en      PT Sites Detail · Douban Intro Generator
 // @namespace    https://github.com/techmovie/DouBan-Info-for-PT
-// @version      2.9.1
+// @version      2.10.0
 // @description  仅在 PT 站种子详情页启用（HDWing / CHDBits / HDSky / OurBits / TTG / M-Team / HDHome / PTer / KeepFRDS / TLF / HHanClub 等 PT 站）：粘贴豆瓣条目链接，点「生成」一键得到「◎片名 / ◎译名 / ◎导演 / ◎编剧 / ◎主演 / ◎简介」格式的简介。没有豆瓣链接时粘贴 IMDb 链接同样可生成（先反查豆瓣，匹配不到直接用 IMDb 数据出简介）。打开页面只把链接填进输入框、点「生成」才请求，左上角只有一个「豆」入口、默认收起，底色即状态，界面跟随各站主色、毛玻璃风格，每周自动检查新版本。
 // @updateURL    https://raw.githubusercontent.com/ljp801005-tech/douban-info-hdw/main/douban-pt-uploader.user.js
 // @downloadURL  https://raw.githubusercontent.com/ljp801005-tech/douban-info-hdw/main/douban-pt-uploader.user.js
@@ -86,7 +86,7 @@
 
   /* ======================== 版本与更新 ======================== */
 
-  var SCRIPT_VERSION = '2.9.1';
+  var SCRIPT_VERSION = '2.10.0';
   var UPDATE_URL = 'https://raw.githubusercontent.com/ljp801005-tech/douban-info-hdw/main/douban-pt-uploader.user.js';
   var CHECK_INTERVAL = 7 * 24 * 3600 * 1000;  // 每周检查一次
 
@@ -141,6 +141,11 @@
     linkStyle: 'bbcode',
     introWrap: 44,         // 简介每行字宽自动折行：0=不折行（中文按1、英文按0.5计宽）
     actorCount: 0,         // 主演显示条数：0=全部
+    subtitle: true,        // 生成中文副标题
+    subKind: 'auto',       // 副标题类型：auto=按豆瓣判断 / movie / tv / show
+    subSpec: true,         // 副标题带「信息」：剪辑版本、音轨、字幕、季集
+    subCast: true,         // 剧集/综艺副标题末尾附「| 主演：A B」
+    subTech: false,        // 副标题附带技术串（分辨率/来源/编码）
     autoFromPage: true,    // 打开详情页时自动把页面上的豆瓣/IMDb 链接填进输入框（不发请求）
     customImdb: '',
     customWriters: '',
@@ -913,6 +918,256 @@
     return out.join('\n');
   }
 
+  /* ================= 中文副标题：中文名开头，其余填最有搜索价值的信息 ================= */
+
+  // 规格只从种子标题一类的地方取（h1 / 下载链 / <title>），不扫正文，避免把简介里的词当规格
+  function pageTitleTexts() {
+    var out = [];
+    function add(t) { t = String(t || '').replace(/\s+/g, ' ').trim(); if (t) out.push(t); }
+    try {
+      var h = document.querySelector('h1.title') || document.querySelector('h1') || document.querySelector('#top');
+      if (h) add(h.textContent);
+    } catch (e) { /* ignore */ }
+    try {
+      var as = document.querySelectorAll('a[href*="download.php"], a[href*="details.php?id="]');
+      for (var i = 0; i < as.length && i < 3; i++) add(as[i].textContent);
+    } catch (e) { /* ignore */ }
+    add(document.title);
+    return out;
+  }
+
+  function firstOf(re, s) { var m = String(s || '').match(re); return m ? m[0] : ''; }
+
+  // 从页面标题里抽规格，统一成发种常用写法（BluRay / x264 / DTS-HD MA 5.1 …）
+  function pageSpec() {
+    var t = pageTitleTexts().join(' | ');
+    if (!t) return {};
+    var sp = {};
+
+    sp.res = firstOf(/\b(4320p|2160p|1440p|1080[pi]|720p|576p|480p)\b/i, t).toLowerCase();
+
+    // 来源：长的、更具体的优先，避免 REMUX 被 BluRay 抢先命中
+    var srcs = [
+      [/\bUHD[\s\-]?Blu-?Ray\b|\bUHD\b/i, 'UHD BluRay'],
+      [/\bREMUX\b/i, 'REMUX'],
+      [/\bBlu-?Ray\b|\bBD(?:Rip|MV|25|50)\b/i, 'BluRay'],
+      [/\bWEB-?DL\b/i, 'WEB-DL'],
+      [/\bWEB-?Rip\b/i, 'WEBRip'],
+      [/\bHDTVRip\b/i, 'HDTVRip'],
+      [/\bHDTV\b/i, 'HDTV'],
+      [/\bDVDRip\b/i, 'DVDRip'],
+      [/\bDVD\b/i, 'DVD']
+    ];
+    for (var i = 0; i < srcs.length; i++) {
+      if (srcs[i][0].test(t)) { sp.src = srcs[i][1]; break; }
+    }
+
+    var codecs = [
+      [/\bx265\b|\bH\.?\s?265\b|\bHEVC\b/i, 'x265'],
+      [/\bx264\b|\bH\.?\s?264\b|\bAVC\b/i, 'x264'],
+      [/\bVC-?1\b/i, 'VC-1'],
+      [/\bMPEG-?2\b/i, 'MPEG-2'],
+      [/\bAV1\b/i, 'AV1']
+    ];
+    for (var j = 0; j < codecs.length; j++) {
+      if (codecs[j][0].test(t)) { sp.codec = codecs[j][1]; break; }
+    }
+
+    if (/\bHDR10\+/i.test(t)) sp.hdr = 'HDR10+';
+    else if (/\bHDR10\b/i.test(t)) sp.hdr = 'HDR10';
+    else if (/\bHDR\b/i.test(t)) sp.hdr = 'HDR';
+    else if (/\bDoVi\b|\bDolby\s?Vision\b/i.test(t)) sp.hdr = 'DoVi';
+
+    // 音轨：抓一个主音轨 + 声道
+    function normAudio(a) {
+      var u = String(a).toUpperCase().replace(/[\s.]+/g, '-');
+      if (/^DTS-HD(-|-)MA$/.test(u)) return 'DTS-HD MA';
+      if (/^DTS-HD$/.test(u)) return 'DTS-HD';
+      if (/^DTS-X$/.test(u)) return 'DTS:X';
+      if (/^TRUEHD$/.test(u)) return 'TrueHD';
+      if (/^ATMOS$/.test(u)) return 'Atmos';
+      if (/^DDP$/.test(u)) return 'DDP';
+      return String(a).toUpperCase();
+    }
+    var au = firstOf(/\b(DTS[\-\s]?HD(?:[\s.]?MA)?|DTS[\-\s]?X|TrueHD|Atmos|DTS|EAC3|AC3|DDP|DD\+|FLAC|LPCM|AAC)\b/i, t);
+    if (au) {
+      sp.audio = normAudio(au);
+      var ch = firstOf(/\b([257])\.([01])\b/, t);
+      if (ch) sp.audio += ' ' + ch;
+    }
+
+    // 字幕：只认含义明确的中字写法，「中文字幕」「中英双字」这类
+    if (/中英(?:双)?字/.test(t)) sp.sub = '中英字幕';
+    else if (/中字|简繁(?:字幕|中字)|简繁|简体|繁体|\bCHS\b|\bCHT\b/i.test(t)) sp.sub = '中字';
+
+    // 制作组：只认「带技术串那段标题」末尾的 -GROUP，
+    // 这样 Spider-Man 这类片名里的连字符不会被误当成发布组
+    if (sp.res || sp.src || sp.codec) {
+      var SUB_TAIL = /(中英(?:双)?字幕?|中字|简繁(?:字幕|中字)?|简英|\bCHS\b|\bCHT\b)\s*$/i;
+      pageTitleTexts().forEach(function (one) {
+        if (sp.group) return;
+        var x = one.replace(/\[[^\]]*\]/g, ' ').replace(SUB_TAIL, '').replace(/\s+$/, '');
+        var m = x.match(/-([A-Za-z0-9@._]{2,15})$/);
+        if (m) sp.group = m[1];
+      });
+    }
+
+    var se = firstOf(/\b(S\d{1,2}(?:E\d{1,3})?)\b/i, t);
+    if (se) sp.season = se.toUpperCase();
+    else {
+      var cn = firstOf(/第[一二三四五六七八九十\d]+季/, t);
+      if (cn) sp.season = cn;
+    }
+    return sp;
+  }
+
+  /* ---------- 副标题格式（按发种规范，分电影 / 剧集 / 综艺） ----------
+     电影：中文译名(大陆/香港/台湾，1-3 个) (剪辑版本) 音轨信息 字幕信息
+     剧集：中文名 第X季 第X集 [版本说明] | 主演：A B
+     综艺：中文名 第X季 第X期 播出时间 一句话描述
+  ------------------------------------------------------------ */
+
+  function cnNum(n) {
+    var d = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+    n = parseInt(n, 10) || 0;
+    if (n < 10) return d[n];
+    if (n === 10) return '十';
+    if (n < 20) return '十' + d[n - 10];
+    if (n < 100) return d[Math.floor(n / 10)] + '十' + (n % 10 ? d[n % 10] : '');
+    return String(n);
+  }
+
+  // 常见中文译名，最多 3 个：大陆名 + 港名 + 台名；豆瓣 aka 里带 (港)/(台) 标注的优先
+  function cnNames(info) {
+    var out = [];
+    if (info.title) out.push(info.title);
+    var aka = (info.aka || []).filter(function (a) { return a && /[\u4e00-\u9fa5]/.test(a); });
+    function pick(re) {
+      for (var i = 0; i < aka.length; i++) if (re.test(aka[i])) return aka[i];
+      return '';
+    }
+    var hk = pick(/\((港|香港)\)/), tw = pick(/\((台|台湾)\)/);
+    if (hk) out.push(hk);
+    if (tw) out.push(tw);
+    // 没有港台标注就补中文又名，凑到 2-3 个
+    for (var i = 0; i < aka.length && out.length < 3; i++) {
+      if (out.indexOf(aka[i]) < 0 && !/\((港|台|香港|台湾)\)/.test(aka[i])) out.push(aka[i]);
+    }
+    return out.slice(0, 3);
+  }
+
+  // 剪辑版本：标题里出现就补到片名后，如 (导演剪辑版)
+  function cutVersion(t) {
+    var map = [
+      [/导演剪辑版|导演版|\bDirectors?[ .'_]*Cut\b/i, '导演剪辑版'],
+      [/加长(?:版|剪辑版)|\bExtended(?:[ .]Edition)?\b/i, '加长版'],
+      [/未删减(?:版)?|\bUncut\b|\bUnrated\b/i, '未删减版'],
+      [/完整版|全片版/, '完整版'],
+      [/重制版|\bRemastered\b/i, '重制版'],
+      [/4K修复|修复版/, '修复版'],
+      [/剧场版/, '剧场版'],
+      [/特别版|收藏版|周年纪念版/, '特别版'],
+      [/\bIMAX\b/i, 'IMAX']
+    ];
+    for (var i = 0; i < map.length; i++) if (map[i][0].test(t)) return map[i][1];
+    return '';
+  }
+
+  // 音轨 / 字幕信息：直接沿用标题里的写法（内封简英双语PGS字幕、国粤双语 …）
+  function audioSubInfo(t) {
+    var out = [];
+    var au = t.match(/(国粤双语|国英双语|国韩双语|国日双语|国语|粤语|台配|国配|原声|英语|日语|韩语)(?:音轨|配音)?/);
+    if (au) out.push(au[0]);
+    var sb = t.match(/(?:内封|内嵌|外挂|内置|内挂|硬)?[^\s|,，/\[\]()（）]{0,12}(?:字幕|中字|双字|PGS|ASS|SUP|SRT)/i);
+    if (sb) out.push(sb[0]);
+    return out.join(' ');
+  }
+
+  // 季集：S01E01-E03 → 第一季 第1-3集；也认 第二季 / 第10-12集
+  function seasonEpisode(t, isShow) {
+    var out = [];
+    var m = t.match(/\bS(\d{1,2})(?:E(\d{1,3})(?:\s*-\s*E?(\d{1,3}))?)?\b/i);
+    if (m) {
+      out.push('第' + cnNum(m[1]) + '季');
+      if (m[2]) out.push('第' + (+m[2]) + (m[3] ? '-' + (+m[3]) : '') + (isShow ? '期' : '集'));
+      return out.join(' ');
+    }
+    var sm = t.match(/第([一二三四五六七八九十\d]+)季/);
+    if (sm) out.push('第' + sm[1] + '季');
+    var em = t.match(/第\s*(\d{1,4})\s*(?:[-~]\s*(\d{1,4}))?\s*([集期])/);
+    if (em) out.push('第' + (+em[1]) + (em[2] ? '-' + (+em[2]) : '') + (isShow ? '期' : (em[3] || '集')));
+    return out.join(' ');
+  }
+
+  // 资源类型：豆瓣没有综艺字段，用类型里的「真人秀 / 脱口秀」等判断
+  function kindOf(info) {
+    if (!info.isTv && !info.episodes) return 'movie';
+    var g = (info.genres || []).join(' ') + ' ' + (info.title || '');
+    return /真人秀|脱口秀|综艺|访谈|晚会|音乐节目/.test(g) ? 'show' : 'tv';
+  }
+
+  function firstSentence(text, max) {
+    var s = String(text || '').replace(/\s+/g, ' ').trim();
+    var m = s.match(/^[^。！？!?]{4,80}/);
+    if (m) s = m[0];
+    max = max || 40;
+    return s.length > max ? s.slice(0, max) + '…' : s;
+  }
+
+  function buildSubtitle(info, c) {
+    var t = pageTitleTexts().join(' | ');
+    var kind = (c.subKind && c.subKind !== 'auto') ? c.subKind : kindOf(info);
+    var names = cnNames(info);
+    var out = [];
+
+    if (kind === 'movie') {
+      if (names.length) out.push(names.join('/'));       // 大陆/香港/台湾译名，/ 分隔
+      if (c.subSpec) {
+        var ver = cutVersion(t);
+        if (ver) out.push('(' + ver + ')');
+        var info2 = audioSubInfo(t);
+        if (info2) out.push(info2);
+      }
+    } else if (kind === 'show') {
+      if (names.length) out.push(names[0]);              // 综艺：中文名 第X季 第X期 播出时间 描述
+      if (c.subSpec) {
+        var se = seasonEpisode(t, true);
+        // 豆瓣标题常已含「第十季」，避免重复
+        if (/第[一二三四五六七八九十\d]+季/.test(names[0] || '')) se = se.replace(/^第[一二三四五六七八九十\d]+季\s*/, '');
+        if (se) out.push(se);
+        if (info.pubdate && info.pubdate[0]) {
+          var d = String(info.pubdate[0]).replace(/[^\d]/g, '').slice(0, 8);
+          if (d.length === 8) out.push(d);
+        }
+        var desc = firstSentence(info.intro, 36);
+        if (desc) out.push(desc);
+      }
+    } else {
+      if (names.length) out.push(names[0]);              // 剧集：中文名 第X季 第X集
+      if (c.subSpec) {
+        var se2 = seasonEpisode(t, false);
+        if (/第[一二三四五六七八九十\d]+季/.test(names[0] || '')) se2 = se2.replace(/^第[一二三四五六七八九十\d]+季\s*/, '');
+        if (se2) out.push(se2);
+        var vt = (t.match(/无水印版|无水印|未删减版|完整版/) || [''])[0];
+        if (vt) out.push(vt);
+      }
+    }
+
+    // 「技术」勾选：附带分辨率 / 来源 / 编码这类技术串
+    if (c.subTech) {
+      var sp = pageSpec();
+      ['res', 'src', 'codec', 'hdr'].forEach(function (k) { if (sp[k]) out.push(sp[k]); });
+      if (sp.group) out.push(sp.group);
+    }
+
+    var s = out.join(' ').replace(/\s+/g, ' ').trim();
+    if (kind !== 'movie' && c.subCast) {
+      var cast = (info.actors || []).slice(0, 2).map(function (a) { return a.name; }).filter(Boolean).join(' ');
+      if (cast) s += ' | 主演：' + cast;
+    }
+    return s.replace(/\s+/g, ' ').trim() || String(info.title || '');
+  }
+
   function buildDescription(info, c) {
     // 主演数量控制：0=全部
     if (c.actorCount > 0 && info.actors && info.actors.length > c.actorCount) {
@@ -1110,6 +1365,13 @@
   .opts input{margin:0;vertical-align:-1px}
   textarea.pv{width:100%;height:196px;resize:vertical;font:11.5px/1.5 Consolas,Menlo,Monaco,"Courier New",monospace;
     white-space:pre;tab-size:2;background:var(--glass-2)}
+  .row.sub{align-items:flex-start}
+  .row.sub .lb{padding-top:7px}
+  textarea.sub{flex:1;min-width:0;width:100%;height:46px;resize:vertical;
+    font:11px/1.5 Consolas,Menlo,Monaco,"Courier New",monospace;white-space:pre-wrap;word-break:break-all;
+    background:var(--glass-2)}
+  .subcnt{color:var(--muted);font-size:10.5px;min-width:30px;text-align:right;flex:0 0 auto;padding-top:8px}
+  .subcnt.over{color:var(--err);font-weight:600}
   .st{font-size:11px;color:var(--muted);min-height:16px;word-break:break-all;line-height:1.45}
   .st.ok{color:var(--ok)}.st.err{color:var(--err)}
   .cand{display:flex;flex-direction:column;max-height:132px;overflow:auto;border:1px solid var(--line);
@@ -1361,7 +1623,12 @@
     [['rating', '评分'], ['latin', '英文名'], ['imdb', 'IMDb'], ['autoFromPage', '自动取链']].forEach(function (o) {
       var l = el('label');
       var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!cfg[o[0]];
-      cb.onchange = function () { cfg[o[0]] = cb.checked; saveCfg(); regenerate(); };
+      cb.onchange = function () {
+        cfg[o[0]] = cb.checked;
+        saveCfg();
+        if (/^sub/.test(o[0])) updateSubtitle();
+        else regenerate();
+      };
       ui.checks[o[0]] = cb;
       l.appendChild(cb); l.appendChild(document.createTextNode(o[1]));
       r3.appendChild(l);
@@ -1406,6 +1673,47 @@
     r4b.appendChild(ui.writers);
     bd.appendChild(r4b);
 
+    var rSub = el('div', 'row sub');
+    ui.subWrap = rSub;
+    rSub.appendChild(el('span', 'lb', '副标题'));
+    ui.subtitle = document.createElement('textarea');
+    ui.subtitle.className = 'sub';
+    ui.subtitle.rows = 2;
+    ui.subtitle.placeholder = '中文名 原名 年份 1080p BluRay x264 …';
+    ui.subtitle.title = 'PT 副标题：开头固定中文名，其后自动补英文名/年份/片源规格；可直接改';
+    ui.subtitle.oninput = function () { updateSubCount(); };
+    rSub.appendChild(ui.subtitle);
+    ui.subCnt = el('span', 'subcnt', '');
+    rSub.appendChild(ui.subCnt);
+    bd.appendChild(rSub);
+
+    // 副标题细化：类型（自动/电影/剧集/综艺）+ 信息/主演/技术
+    var rSubOpt = el('div', 'opts subopt');
+    ui.subOptWrap = rSubOpt;
+    function subChk(key, label) {
+      var l = el('label');
+      var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!cfg[key];
+      cb.onchange = function () { cfg[key] = cb.checked; saveCfg(); updateSubtitle(); };
+      l.appendChild(cb); l.appendChild(document.createTextNode(label));
+      rSubOpt.appendChild(l);
+    }
+    subChk('subtitle', '显示');
+    var lKind = el('label');
+    lKind.appendChild(document.createTextNode('类型'));
+    ui.subKind = document.createElement('select');
+    ui.subKind.style.cssText = 'max-width:76px;font-size:11px;padding:2px 4px';
+    [['auto', '自动'], ['movie', '电影'], ['tv', '剧集'], ['show', '综艺']].forEach(function (o) {
+      var op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; ui.subKind.appendChild(op);
+    });
+    ui.subKind.value = cfg.subKind || 'auto';
+    ui.subKind.onchange = function () { cfg.subKind = ui.subKind.value; saveCfg(); updateSubtitle(); };
+    lKind.appendChild(ui.subKind);
+    rSubOpt.appendChild(lKind);
+    subChk('subSpec', '音轨字幕');
+    subChk('subCast', '主演');
+    subChk('subTech', '技术');
+    bd.appendChild(rSubOpt);
+
     ui.preview = document.createElement('textarea');
     ui.preview.className = 'pv';
     ui.preview.placeholder = '生成的简介会显示在这里，可直接修改…';
@@ -1413,9 +1721,10 @@
 
     var r5 = el('div', 'row');
     ui.bCopy = el('button', 'btn', '复制简介'); ui.bCopy.onclick = copy;
+    ui.bSub = el('button', 'btn sec', '复制副标题'); ui.bSub.onclick = copySubtitle;
     ui.bOpen = el('button', 'btn sec', '打开豆瓣');
     ui.bOpen.onclick = function () { pinned = false; openDouban(); };
-    [ui.bCopy, ui.bOpen].forEach(function (b) { r5.appendChild(b); });
+    [ui.bCopy, ui.bSub, ui.bOpen].forEach(function (b) { r5.appendChild(b); });
     bd.appendChild(r5);
 
     ui.status = el('div', 'st', '粘贴豆瓣 / IMDb 链接后点「生成」（Enter）');
@@ -1438,6 +1747,7 @@
       if (e.key === 'Escape') setExpanded(false);
     });
 
+    updateSubtitle();   // 按已保存的配置决定副标题行是否显示
     positionWidgets();
     window.addEventListener('resize', function () { if (!dragged) positionWidgets(); });
   }
@@ -1529,6 +1839,29 @@
   function regenerate() {
     if (!lastInfo) return;
     ui.preview.value = buildDescription(lastInfo, cfg);
+    updateSubtitle();
+  }
+
+  function updateSubCount() {
+    if (!ui.subCnt || !ui.subtitle) return;
+    var n = (ui.subtitle.value || '').length;
+    ui.subCnt.textContent = n ? String(n) : '';
+    ui.subCnt.classList.toggle('over', n > 200);
+    ui.subCnt.title = n > 200
+      ? '已超过 200 字符，多数站点会截断，建议删掉次要信息'
+      : '副标题长度（多数站点上限 200 字符）';
+  }
+
+  // 副标题随简介一起刷新；关掉「副标题」时整行隐藏，不占版面
+  function updateSubtitle() {
+    if (!ui.subWrap || !ui.subtitle) return;
+    var on = !!cfg.subtitle;
+    ui.subWrap.classList.toggle('hide', !on);
+    if (ui.subOptWrap) ui.subOptWrap.classList.toggle('hide', !on);
+    if (ui.bSub) ui.bSub.classList.toggle('hide', !on);
+    if (!on) { ui.subtitle.value = ''; updateSubCount(); return; }
+    ui.subtitle.value = lastInfo ? buildSubtitle(lastInfo, cfg) : '';
+    updateSubCount();
   }
 
   function applyOverrides() {
@@ -1584,7 +1917,7 @@
       return false;
     }
     lastInfo = info; lastRaw = null; lastId = ''; lastImdbBundle = bundle;
-    ui.preview.value = buildDescription(info, cfg);
+    regenerate();
     ui.cand.classList.add('hide');
     setTabState('ready', 'IMDb 数据已生成', '《' + info.title + '》· 由 IMDb 数据生成，展开查看');
     status(why + '，已用 IMDb 数据生成《' + info.title + '》（演职员/剧情为英文）', 'ok');
@@ -1664,7 +1997,7 @@
         if (bc && !info.intro && bc.description) info.intro = String(bc.description).trim();
       }
       lastInfo = info; lastRaw = raw; lastId = parsed.id;
-      ui.preview.value = buildDescription(info, cfg);
+      regenerate();
       var blocked = !raw.page || isBlocked(raw.page);
       status('已生成《' + info.title + '》' + (info.year ? ' · ' + info.year : '') +
              (blocked ? '（条目页被拦，编剧/IMDb 可能不全）' : ''), 'ok');
@@ -1705,15 +2038,31 @@
       setTabState('ready', '已复制 · 展开查看', '简介已复制，共 ' + text.length + ' 字符');
       setExpanded(false);   // 复制完就收起，回到干净的详情页
     }
+    copyText(text, done, ui.preview);
+  }
+
+  // 复制副标题：不收起面板，接着还能复制简介
+  function copySubtitle() {
+    pinned = true;   // 复制完还要接着复制简介，面板别自动收起
+    var text = (ui.subtitle.value || '').replace(/\s+/g, ' ').trim();
+    if (!text) { status('副标题是空的，先生成一次', 'err'); return; }
+    copyText(text, function () {
+      status('副标题已复制 · ' + text.length + ' 字符' + (text.length > 200 ? '（超出 200，注意站点可能截断）' : ''), 'ok');
+      ui.subtitle.value = text;
+      updateSubCount();
+    }, ui.subtitle);
+  }
+
+  function copyText(text, done, fallbackEl) {
     if (gm.copy(text)) { done(); return; }
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(done).catch(function () {
-        ui.preview.select(); document.execCommand('copy'); done();
-      });
-    } else {
-      ui.preview.select();
-      document.execCommand('copy');
+    function viaExec() {
+      try { if (fallbackEl) { fallbackEl.select(); document.execCommand('copy'); } } catch (e) { /* ignore */ }
       done();
+    }
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(done).catch(viaExec);
+    } else {
+      viaExec();
     }
   }
 
